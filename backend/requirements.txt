@@ -3,4 +3,7 @@ uvicorn
 pydantic
 PyMuPDF
 openai-agents
+openai
+httpx
 python-dotenv
+python-multipart
