@@ -1,0 +1,51 @@
+# Credentials and local environment
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+*.pfx
+.secrets/
+secrets/
+credentials*.json
+
+# Personal inputs, outputs, and local persistence
+private/
+local_data/
+uploads/
+resumes/
+cvs/
+exports/
+backups/
+*.pdf
+*.doc
+*.docx
+*.db
+*.db-*
+*.sqlite
+*.sqlite-*
+*.sqlite3
+*.sqlite3-*
+*.log
+
+# Python
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.coverage
+htmlcov/
+
+# Next.js and TypeScript
+node_modules/
+.next/
+out/
+*.tsbuildinfo
+
+# Local editor and OS files
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
