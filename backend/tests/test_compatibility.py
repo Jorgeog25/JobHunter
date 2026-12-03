@@ -130,10 +130,12 @@ def test_sdk_structured_request_and_scores(
         assert set(schema["required"]) == set(assessment([]))
         if provider == "groq":
             assert set(body) == {
-                "model", "messages", "response_format", "include_reasoning", "reasoning_effort"
+                "model", "messages", "response_format", "include_reasoning", "reasoning_effort",
+                "max_completion_tokens",
             }
             assert body["include_reasoning"] is False
             assert body["reasoning_effort"] == "low"
+            assert body["max_completion_tokens"] == 3072
             assert all("name" not in message for message in body["messages"])
             assert schema["additionalProperties"] is False
             requirement_schema = schema["$defs"]["Requirement"]

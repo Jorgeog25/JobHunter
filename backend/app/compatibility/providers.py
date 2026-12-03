@@ -9,6 +9,7 @@ from httpx import AsyncClient
 from openai import AsyncOpenAI, omit
 from pydantic import TypeAdapter, ValidationError
 
+from .request_hooks import active_model_hooks
 from .schemas import Provider
 
 BASE_URLS = {
@@ -36,14 +37,18 @@ class ProviderConfig:
     api_key: str = field(repr=False)
 
 
-def load_provider(consent: str | None) -> ProviderConfig:
+def environment_settings() -> ChainMap:
     dotenv_disabled = os.getenv("PYTHON_DOTENV_DISABLED", "").lower() in {
         "1", "true", "t", "yes", "y", "on",
     }
     file_values = {} if dotenv_disabled else dotenv_values(
         ROOT_ENV_FILE, encoding="utf-8-sig", interpolate=False
     )
-    settings = ChainMap(os.environ, file_values)
+    return ChainMap(os.environ, file_values)
+
+
+def load_provider(consent: str | None) -> ProviderConfig:
+    settings = environment_settings()
     try:
         provider = TypeAdapter(Provider).validate_python(
             (settings.get("COMPATIBILITY_PROVIDER", "ollama") or "").strip().lower()
@@ -75,13 +80,15 @@ def load_provider(consent: str | None) -> ProviderConfig:
 
 
 def create_client(config: ProviderConfig) -> AsyncOpenAI:
+    hooks = active_model_hooks.get()
+    event_hooks = {"request": [hooks.before_send], "response": [hooks.after_receive]} if hooks else None
     return AsyncOpenAI(
         base_url=BASE_URLS[config.provider],
         api_key=config.api_key,
         default_headers={"OpenAI-Organization": omit, "OpenAI-Project": omit},
         timeout=TIMEOUT_SECONDS,
         max_retries=0,
-        http_client=AsyncClient(trust_env=False, follow_redirects=False),
+        http_client=AsyncClient(trust_env=False, follow_redirects=False, event_hooks=event_hooks),
     )
 
 

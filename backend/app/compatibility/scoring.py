@@ -19,6 +19,7 @@ PDF_PUNCTUATION = str.maketrans({
 
 class AssessmentReason(StrEnum):
     OUTPUT_SCHEMA_INVALID = "output_schema_invalid"
+    OUTPUT_LIMIT_REACHED = "output_limit_reached"
     TURN_LIMIT_EXCEEDED = "turn_limit_exceeded"
     OUTPUT_MISSING = "output_missing"
     SUMMARY_EMPTY = "summary_empty"
@@ -60,7 +61,7 @@ def verify_requirements(
     job = source_text(job_description)
     unique: dict[str, Requirement] = {}
     for requirement in requirements:
-        key = normalized(requirement.requirement).rstrip(".;:")
+        key = normalized(requirement.requirement).rstrip(" .;:")
         if not key:
             raise InvalidAssessment(AssessmentReason.REQUIREMENT_NAME_EMPTY)
         if not quote_is_present(requirement.job_evidence, job):

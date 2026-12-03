@@ -1,6 +1,6 @@
 # AI Job Hunter
 
-AI Job Hunter is a local web application for personal job searches and a learning project for building real AI agents with Codex. The project has a zero additional cost budget. The backend exposes health, PDF extraction, and compatibility analysis endpoints.
+AI Job Hunter is a local web application for personal job searches and a learning project for building real AI agents with Codex. The project has a zero additional cost budget. The backend exposes health, PDF extraction, compatibility analysis, job search, and a combined job hunt workflow.
 
 ## Run the backend on Windows
 
@@ -62,7 +62,71 @@ Open `http://127.0.0.1:8000/docs`, expand **POST /api/analysis/compatibility**, 
 
 The report classifies each requirement as `met`, `not_met`, or `unknown`, preserves its `required` or `preferred` priority, and lists unmet required requirements separately. The category weights are 40% technical skills, 25% professional experience, 15% education, 10% languages, and 10% other requirements. Categories without applicable requirements are excluded and the remaining weights are normalized. Requirements within a category contribute equally. Compatibility measures the weighted share of requirements met, and evidence coverage measures the weighted share verified as met or not met. Both scores are zero when the model finds no applicable requirements.
 
-The response includes the selected provider, model, and elapsed analysis time in milliseconds. Hosted providers are disabled by default, and failures never switch providers. The API returns `403` for missing hosted consent, `422` for invalid input, `429` for rate limits, `502` for invalid provider responses or other upstream failures, `503` for unavailable configuration, and `504` for timeouts. Automated tests use simulated responses. Live compatibility depends on the selected model and has not been tested.
+The response includes the selected provider, model, and elapsed analysis time in milliseconds. Hosted providers are disabled by default, and failures never switch providers. The API returns `403` for missing hosted consent, `422` for invalid input, `429` for rate limits, `502` for invalid provider responses or other upstream failures, `503` for unavailable configuration, and `504` for timeouts. Automated tests use simulated responses. The standalone agent has been verified with Groq using synthetic data.
+
+## Find software jobs
+
+`POST /api/jobs/search` accepts a short job query. The Job Finder Agent interprets it and makes one local function call through the OpenAI Agents SDK. Reuse the model settings documented above, including the free-tier confirmation and explicit consent for a hosted model. Job providers receive only validated job filters. Keep CV text, contact details, and other personal information out of the query. If you select a hosted model, the search query is sent to that model.
+
+### Enable sources independently
+
+- **Jobicy**. Set `JOBS_JOBICY_ENABLED=1` in the ignored root `.env`. The app uses the free public feed without credentials for remote software engineering roles. Keep the Jobicy attribution and original listing link. See the [public API and fair-use guidance](https://jobicy.com/jobs-rss-feed).
+- **Adzuna**. Use **Register** in the [Adzuna developer portal](https://developer.adzuna.com/overview) to obtain the application ID and key. Check your account's free quota and confirm that the terms cover your intended ongoing personal use before enabling the adapter. The free tier is intended for evaluation. Leave it disabled if ongoing use requires a paid plan or permission you do not have. See the [Adzuna API terms](https://developer.adzuna.com/docs/terms_of_service).
+
+For eligible Adzuna use, set these values in the ignored root `.env`:
+
+```dotenv
+JOBS_ADZUNA_ENABLED=1
+JOBS_ADZUNA_FREE_PERSONAL_USE_CONFIRMED=1
+ADZUNA_APP_ID=
+ADZUNA_APP_KEY=
+ADZUNA_DAILY_REQUEST_LIMIT=
+ADZUNA_MIN_INTERVAL_SECONDS=2
+```
+
+Fill in the two credentials. Set the daily cap within every applicable free quota shown in the account. If only a monthly cap applies, budget no more than one thirty-first of it per day. Set the minimum interval to respect any shorter quota window. Run one local server process. The local quota counter is in memory and resets when the process restarts. Adzuna's attribution and redirect URL are preserved.
+
+### Try the endpoint
+
+Start FastAPI and open `http://127.0.0.1:8000/docs`. Expand **POST /api/jobs/search**, select **Try it out**, and provide a search request. Select **Execute** only when ready to make requests to the configured model and enabled job providers.
+
+```json
+{
+  "query": "Senior Python backend jobs in Madrid or remote from Spain or France, posted in the last seven days",
+  "consent_to_share_with": "groq"
+}
+```
+
+Omit consent when using local Ollama. To continue, send just `{"cursor":"<next_cursor>"}`. Pagination uses the same validated filters and skips the model. The first page uses one model turn, one tool call, and at most three upstream job requests. Provider pages and continuation tokens expire after ten minutes, with a maximum of ten pages per traversal. Repeated provider requests for the same filters and cursor can use the cache. Searches are interactive. There is no scheduled synchronization.
+
+The vocabulary covers common software skills, alternative job titles, and major cities in Spain and France. Required keywords use AND. Alternative titles use OR and are checked against the returned title. Jobicy accepts quoted alternatives in one request. Adzuna uses a broader OR keyword filter before the same title check.
+
+Search preferences distinguish countries from Europe, the EU, EMEA, and worldwide. Adzuna still covers only its configured Spain and France markets. Jobicy checks the advertised remote eligibility. Geographic filtering keeps verified and unknown matches and excludes known incompatible listings. Each original source records its own eligibility, attribution, and URL. Unknown scope or missing metadata appears in `unverified_filters`.
+
+The page counts satisfy `retrieved = invalid_records + filtered_out + duplicates_removed + returned`. Geographic rejections are a subset of `filtered_out`. A duplicate adds source provenance to its surviving offer. If the offer was returned on an earlier page, `source_updates` supplies its updated provenance without counting it as a new offer. A partial failure keeps successful results and reports the failing source. If every attempted source fails, the same report is returned with HTTP 502.
+
+## Run a job hunt
+
+`POST /api/workflows/job-hunt` runs the Job Finder Agent for one page and evaluates up to three offers by default. Set `max_offers` between 1 and 5. The backend evaluates verified geographic matches first, breaking ties in search order. It returns all selected search results with their original attribution and links. Source URLs are never opened by the workflow.
+
+Enable the job sources and model as described above. Open `http://127.0.0.1:8000/docs`, select **POST /api/workflows/job-hunt**, and choose **Try it out**. Start with a synthetic CV. Selecting **Execute** with Groq sends the search query to Groq first, then sends CV text and job descriptions to Groq for the selected evaluations. Job APIs receive only the validated search filters. Omit hosted consent when using local Ollama.
+
+```json
+{
+  "cv_text": "Built Python APIs with FastAPI and maintained PostgreSQL services.",
+  "query": "Python backend roles in Madrid or remote from Spain",
+  "max_offers": 3,
+  "consent_to_share_with": "groq"
+}
+```
+
+Only evaluated offers receive a compatibility report and rank. The ranking first groups offers without confirmed unmet mandatory requirements ahead of offers with confirmed gaps. Within each group, it sorts by descending compatibility score, descending evidence coverage, ascending unmet mandatory count, then by provider and provider ID. Unknown requirements are shown in the report. An offer may have zero confirmed gaps and still lack evidence.
+
+Jobicy provides full descriptions or excerpts, while Adzuna provides excerpts. Partial descriptions carry the `partial_description` warning, including full descriptions shortened to fit the input bound. Offers without usable evidence are `insufficient_description`. Offers with execution failures are `failed`. Offers outside the selection or stopped before analysis are `skipped`. All three have null analysis and rank. Provider failures and analysis failures preserve successful results.
+
+Execution is sequential by default. Set `JOB_HUNT_CONCURRENCY=2` in the root environment to allow two in-flight evaluations. The workflow has a 120-second deadline, at most three job API requests, and a model call budget of `1 + max_offers`. The client counts transport attempts, including retries, and blocks further attempts when the budget is spent. Hosted calls in this workflow are paced at least three seconds apart in the local process. Provider quotas remain account-specific. A model HTTP 429 stops pending evaluations and enforces a cooldown. The existing job cache contains only provider data. CV text and compatibility reports are request-scoped.
+
+The response metadata includes model calls used, remaining budget, status counts, elapsed time, and any stop reason. If an evaluation has `reason: "invalid_assessment"`, its `assessment_reason` contains a safe validation code, such as `job_evidence_unverified`, `duplicate_conflict`, or `output_limit_reached`. Groq analysis uses a completion limit of 3,072 tokens and reports truncated replies as failures. Upstream failures have a `provider_error` object with a category, HTTP status when available, and an allowlisted code. Failed assessments do not expose model output or rejected evidence. Failures during the initial model search return a safe error with model call counts. The combined workflow is covered by tests with mocked transports.
 
 ## First milestone
 

@@ -1,9 +1,10 @@
 import logging
 
 from fastapi import APIRouter, HTTPException, Response
-from openai import APIError, APIResponseValidationError, APIStatusError, APITimeoutError, OpenAIError, RateLimitError
+from openai import APITimeoutError, OpenAIError, RateLimitError
 
 from ..compatibility.agent import analyze
+from ..compatibility.diagnostics import provider_diagnostic
 from ..compatibility.providers import ConfigurationError, ConsentRequired, ProviderConfig, load_provider
 from ..compatibility.schemas import CompatibilityRequest, CompatibilityResponse
 from ..compatibility.scoring import InvalidAssessment
@@ -11,42 +12,19 @@ from ..compatibility.scoring import InvalidAssessment
 router = APIRouter(prefix="/api/analysis", tags=["Analysis"])
 logger = logging.getLogger(__name__)
 
-SAFE_UPSTREAM_CODES = frozenset({
-    "context_length_exceeded", "invalid_api_key", "invalid_json_schema",
-    "invalid_request_error", "invalid_value", "json_validate_failed",
-    "model_not_found", "model_decommissioned", "organization_restricted",
-    "rate_limit_exceeded", "schema_validation_failed", "unsupported_parameter",
-})
-
-
-def safe_upstream_code(error: Exception) -> str:
-    if not isinstance(error, APIError):
-        return "unavailable"
-    if error.code is None:
-        return "unavailable"
-    if isinstance(error.code, str) and error.code in SAFE_UPSTREAM_CODES:
-        return error.code
-    return "unrecognized"
-
-
 def log_analysis_failure(config: ProviderConfig, error: Exception) -> None:
     # SDK exceptions can contain the provider response and submitted data.
     original = error.__cause__ if isinstance(error, InvalidAssessment) else None
-    diagnostic = original if original is not None else error
-    status = (
-        diagnostic.status_code
-        if isinstance(diagnostic, (APIStatusError, APIResponseValidationError))
-        else "unavailable"
-    )
+    diagnostic = provider_diagnostic(original if original is not None else error)
     logger.warning(
         "Compatibility analysis failed exception_type=%s provider=%s model=%r "
         "upstream_status=%s reason=%s upstream_code=%s",
-        type(diagnostic).__name__,
+        diagnostic.exception_type,
         config.provider,
         config.model,
-        status,
+        diagnostic.upstream_status or "unavailable",
         error.reason.value if isinstance(error, InvalidAssessment) else "unavailable",
-        safe_upstream_code(diagnostic),
+        diagnostic.upstream_code,
     )
 
 
