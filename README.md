@@ -1,6 +1,30 @@
 # AI Job Hunter
 
-AI Job Hunter is a local web application for personal job searches and a learning project for building real AI agents with Codex. The project has a zero additional cost budget. It is currently in the planning stage.
+AI Job Hunter is a local web application for personal job searches and a learning project for building real AI agents with Codex. The project has a zero additional cost budget. The backend currently exposes a health endpoint.
+
+## Run the backend on Windows
+
+From the repository root in PowerShell, confirm that `python --version` reports Python 3.11, then run:
+
+```powershell
+python -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -r backend/requirements-dev.txt
+.\.venv\Scripts\python.exe -m uvicorn backend.app.main:app --host 127.0.0.1 --port 8000
+```
+
+In another PowerShell window, check the endpoint. It returns HTTP 200 with a JSON body containing `"status": "ok"`.
+
+```powershell
+Invoke-RestMethod http://127.0.0.1:8000/health
+```
+
+Run the backend tests from the repository root:
+
+```powershell
+.\.venv\Scripts\python.exe -m pytest backend/tests
+```
+
+Use `backend/requirements.txt` to install runtime dependencies only. The health endpoint runs without credentials or a `.env` file. For future integrations, copy `.env.example` to the ignored `.env` file and keep any real credentials there.
 
 ## First milestone
 
