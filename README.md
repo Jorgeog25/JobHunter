@@ -26,6 +26,33 @@ Run the backend tests from the repository root:
 
 Use `backend/requirements.txt` to install runtime dependencies only. Health and PDF extraction run without credentials or a `.env` file. For compatibility analysis, copy `.env.example` to the ignored `.env` file and keep credentials there.
 
+## Run the frontend shell on Windows
+
+The frontend is in `frontend/`. Start FastAPI as shown above. In a separate PowerShell window, run from the repository root:
+
+```powershell
+Set-Location frontend
+npm.cmd ci
+$env:NEXT_TELEMETRY_DISABLED = '1'
+npm.cmd run dev
+```
+
+Open `http://127.0.0.1:3000`. The Dashboard and Settings check the real FastAPI health response. The other views are placeholders in this milestone.
+
+The frontend server binds to loopback. Its same-origin proxy defaults to `http://127.0.0.1:8000`. If FastAPI uses a different local port, set the server-side `FASTAPI_BASE_URL` to an HTTP origin on `127.0.0.1` or `[::1]` before starting Next.js. The browser uses relative API paths. The proxy checks routes, methods, origins, and query parameters, blocks redirects, and forwards neither credentials nor cookies. The CV context stays in memory across application navigation and clears on a full reload.
+
+Run the frontend checks from `frontend/`:
+
+```powershell
+npm.cmd run typecheck
+npm.cmd test
+$env:NEXT_TELEMETRY_DISABLED = '1'
+npm.cmd run build
+npm.cmd start
+```
+
+The dependency lockfile was verified on Node.js 20.11.1. Node.js 20 is end-of-life even though it meets the declared dependency requirements.
+
 ## Extract a résumé PDF
 
 Start the backend and open `http://127.0.0.1:8000/docs`. Expand **POST /api/cv/extract**, select **Try it out**, choose a PDF in **file**, and select **Execute**.
