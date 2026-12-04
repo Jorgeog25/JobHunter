@@ -14,13 +14,23 @@ class Category(StrEnum):
     OTHER_REQUIREMENTS = "other_requirements"
 
 
-class Requirement(BaseModel):
+class RequirementClaim(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     requirement: str
     category: Category
-    priority: Literal["required", "preferred"]
     status: Literal["met", "not_met", "unknown"]
+
+
+class ProposedRequirement(RequirementClaim):
+    priority: Literal["required", "preferred", "inferred"]
+    job_id: str
+    cv_id: str
+
+
+class Requirement(RequirementClaim):
+    priority: Literal["required", "preferred"] | None
+    origin: Literal["explicit", "inferred"] = "explicit"
     job_evidence: str
     cv_evidence: str
 
@@ -28,10 +38,7 @@ class Requirement(BaseModel):
 class AgentAssessment(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    requirements: list[Requirement]
-    strengths: list[str]
-    recommendations: list[str]
-    summary: str
+    requirements: list[ProposedRequirement]
 
 
 class CompatibilityRequest(BaseModel):
@@ -44,7 +51,11 @@ class CompatibilityRequest(BaseModel):
     consent_to_share_with: Literal["groq", "gemini"] | None = None
 
 
-class CompatibilityResponse(AgentAssessment):
+class CompatibilityResponse(BaseModel):
+    requirements: list[Requirement]
+    strengths: list[str]
+    recommendations: list[str]
+    summary: str
     compatibility_score: Annotated[float, Field(ge=0, le=100)]
     evidence_coverage_score: Annotated[float, Field(ge=0, le=100)]
     unmet_required_requirements: list[Requirement]

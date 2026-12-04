@@ -60,7 +60,11 @@ Open `http://127.0.0.1:8000/docs`, expand **POST /api/analysis/compatibility**, 
 }
 ```
 
-The report classifies each requirement as `met`, `not_met`, or `unknown`, preserves its `required` or `preferred` priority, and lists unmet required requirements separately. The category weights are 40% technical skills, 25% professional experience, 15% education, 10% languages, and 10% other requirements. Categories without applicable requirements are excluded and the remaining weights are normalized. Requirements within a category contribute equally. Compatibility measures the weighted share of requirements met, and evidence coverage measures the weighted share verified as met or not met. Both scores are zero when the model finds no applicable requirements.
+The model supplies requirements and references to numbered passages. Python resolves each ID to the supplied text and checks whether the passage supports the claim. The public `job_evidence` and `cv_evidence` fields contain source text. Invalid references fail validation. A valid CV reference with insufficient evidence becomes `unknown`. Professional experience requires evidence of work, and confirmed gaps require explicit contradictory evidence. Python generates strengths, recommendations, summary, scores, and unmet mandatory requirements.
+
+Each explicit requirement has a `required` or `preferred` priority and a `met`, `not_met`, or `unknown` status. Inferred criteria have unknown status and no priority, and are excluded from both scores. For English, a reported level such as B2 establishes a gap only when the cited minimum is higher or the CV explicitly establishes incompatibility.
+
+The category weights are 40% technical skills, 25% professional experience, 15% education, 10% languages, and 10% other requirements. Categories without applicable requirements are excluded and the remaining weights are normalized. Requirements within a category contribute equally. Compatibility measures the weighted share of requirements met, and evidence coverage measures the weighted share verified as met or not met. Both scores are zero when there are no applicable explicit requirements.
 
 The response includes the selected provider, model, and elapsed analysis time in milliseconds. Hosted providers are disabled by default, and failures never switch providers. The API returns `403` for missing hosted consent, `422` for invalid input, `429` for rate limits, `502` for invalid provider responses or other upstream failures, `503` for unavailable configuration, and `504` for timeouts. Automated tests use simulated responses. The standalone agent has been verified with Groq using synthetic data.
 
@@ -107,7 +111,7 @@ The page counts satisfy `retrieved = invalid_records + filtered_out + duplicates
 
 ## Run a job hunt
 
-`POST /api/workflows/job-hunt` runs the Job Finder Agent for one page and evaluates up to three offers by default. Set `max_offers` between 1 and 5. The backend evaluates verified geographic matches first, breaking ties in search order. It returns all selected search results with their original attribution and links. Source URLs are never opened by the workflow.
+`POST /api/workflows/job-hunt` runs the Job Finder Agent for one page and evaluates up to three offers by default. Set `max_offers` between 1 and 5. The backend selects verified geographic matches first. Within each group, it prioritizes requested title matches, then the number of search keywords found in the title, then search order. It returns all selected search results with their original attribution and links. Source URLs are never opened by the workflow.
 
 Enable the job sources and model as described above. Open `http://127.0.0.1:8000/docs`, select **POST /api/workflows/job-hunt**, and choose **Try it out**. Start with a synthetic CV. Selecting **Execute** with Groq sends the search query to Groq first, then sends CV text and job descriptions to Groq for the selected evaluations. Job APIs receive only the validated search filters. Omit hosted consent when using local Ollama.
 
@@ -127,6 +131,55 @@ Jobicy provides full descriptions or excerpts, while Adzuna provides excerpts. P
 Execution is sequential by default. Set `JOB_HUNT_CONCURRENCY=2` in the root environment to allow two in-flight evaluations. The workflow has a 120-second deadline, at most three job API requests, and a model call budget of `1 + max_offers`. The client counts transport attempts, including retries, and blocks further attempts when the budget is spent. Hosted calls in this workflow are paced at least three seconds apart in the local process. Provider quotas remain account-specific. A model HTTP 429 stops pending evaluations and enforces a cooldown. The existing job cache contains only provider data. CV text and compatibility reports are request-scoped.
 
 The response metadata includes model calls used, remaining budget, status counts, elapsed time, and any stop reason. If an evaluation has `reason: "invalid_assessment"`, its `assessment_reason` contains a safe validation code, such as `job_evidence_unverified`, `duplicate_conflict`, or `output_limit_reached`. Groq analysis uses a completion limit of 3,072 tokens and reports truncated replies as failures. Upstream failures have a `provider_error` object with a category, HTTP status when available, and an allowlisted code. Failed assessments do not expose model output or rejected evidence. Failures during the initial model search return a safe error with model call counts. The combined workflow is covered by tests with mocked transports.
+
+## Save jobs and track applications
+
+The storage API uses Python's built-in SQLite driver and creates `local_data/jobhunter.sqlite3` on first use. Migrations run in a transaction and are versioned with SQLite's `user_version`. Git ignores the database and its sidecar files. Job search and compatibility analysis continue to return transient results. The storage endpoints operate locally and make no provider requests.
+
+| Endpoint | Operation |
+| --- | --- |
+| `GET /api/jobs`, `POST /api/jobs` | List saved jobs or save a public job record and its source variants. |
+| `GET /api/jobs/{job_id}`, `DELETE /api/jobs/{job_id}` | Read a job with its assessments or delete the job and its dependents. |
+| `GET /api/applications`, `POST /api/applications` | List applications, optionally by status, or create one for a saved job. |
+| `GET`, `PATCH`, `DELETE /api/applications/{application_id}` | Read status history, update notes or status, or delete an application. |
+| `GET /api/search-runs`, `POST /api/search-runs` | List runs or explicitly save a job hunt response and its offers in one transaction. |
+| `GET /api/search-runs/{run_id}`, `DELETE /api/search-runs/{run_id}` | Read a saved snapshot or delete the run. |
+
+List endpoints accept `limit` (1 to 100, default 20) and `offset` (default 0). Applications use `saved`, `applied`, `interview`, `offer`, `rejected`, or `withdrawn`. The app records the initial status and each actual status change with a UTC timestamp. Editing notes alone leaves status history unchanged.
+
+### Relationships and deletion
+
+- One job can have many source identities. A provider and provider ID identify one saved job, and source records preserve variants such as distinct URLs or eligibility. Linking two separately saved jobs in one request returns HTTP 409.
+- A run links to its jobs through `search_run_jobs`, which retains each original job snapshot, position and status. An assessment belongs to one run and job. It records `scoring_algorithm_version`, with null scores and safe diagnostics for failures.
+- A job has at most one application. Each application has its own status history.
+- Deleting a run deletes its snapshots, assessments, and stored CV excerpts. The saved jobs and their applications remain available.
+- Deleting a job deletes its sources, application and history, and its snapshots and assessments in all runs. The runs retain their original aggregate counts.
+- Deleting an application deletes its notes and status history. The job and its runs remain available.
+
+Saving a run requires `persist: true`. By default the database stores structured filters, job information, metrics, and safe failure codes. It omits free-text summaries, recommendations, strengths, raw CVs, credentials, and raw model responses. Setting `include_cv_evidence: true` separately permits up to 12 bounded CV excerpts per successful assessment. Treat those excerpts and application notes as private.
+
+### Try the storage API in Swagger
+
+Start FastAPI using the Windows instructions above. Open `http://127.0.0.1:8000/docs` and use **Try it out** on the **Saved jobs**, **Applications**, and **Saved search runs** endpoints. To create a synthetic record with **POST /api/jobs**, use:
+
+```json
+{
+  "provider": "jobicy",
+  "provider_id": "swagger-demo-1",
+  "attribution": "Jobicy",
+  "attribution_url": "https://jobicy.com/",
+  "source_url": "https://example.test/jobs/swagger-demo-1",
+  "title": "Synthetic Python engineer"
+}
+```
+
+Use the returned `id` as `job_id` in **POST /api/applications** with `"status": "saved"` and optional notes. Use the resulting application ID in **PATCH /api/applications/{application_id}** with `{"status":"interview"}`, then use **GET** on the same path to check the history.
+
+To save a run, wrap a previously captured job hunt response as `result` in **POST /api/search-runs**. Use `"persist": true` and leave `include_cv_evidence` set to false for an initial test. The save operation does not repeat the search or analysis. Use **GET /api/search-runs** and **GET /api/search-runs/{run_id}** to inspect the result. A successful **DELETE** returns HTTP 204.
+
+### Known technical debt
+
+Some compatibility assessments still fail semantic evidence validation. Saved runs preserve the safe failure codes when available, and failed assessments have null scores.
 
 ## First milestone
 

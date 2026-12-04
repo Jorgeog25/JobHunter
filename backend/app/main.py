@@ -7,6 +7,7 @@ from .api.analysis import router as analysis_router
 from .api.cv import router as cv_router
 from .api.health import router as health_router
 from .api.jobs import router as jobs_router
+from .api.storage import router as storage_router
 from .api.workflows import router as workflows_router
 
 app = FastAPI(title="AI Job Hunter")
@@ -15,6 +16,7 @@ app.include_router(cv_router)
 app.include_router(analysis_router)
 app.include_router(jobs_router)
 app.include_router(workflows_router)
+app.include_router(storage_router)
 
 
 @app.exception_handler(RequestValidationError)

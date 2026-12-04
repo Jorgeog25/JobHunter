@@ -13,7 +13,8 @@
 - Backend implemented: use the Job Finder Agent and a bounded function call to search Adzuna and Jobicy, normalize and deduplicate listings, and preserve provider attribution.
 - The standalone Job Finder has been verified with real providers. Confirm Adzuna's free quota and continued personal-use terms before enabling it.
 - Backend implemented: chain job search and compatibility analysis with deterministic ranking, provider attribution, bounded execution, and partial results. The combined workflow is covered by offline tests.
-- Record offers, application status, dates, and notes in SQLite.
+- Backend implemented: save jobs, source variants, search snapshots, assessments, applications, and status history in versioned local SQLite storage.
+- Known technical debt: some compatibility assessments fail semantic evidence validation. The storage API preserves the failure codes and keeps failed scores null.
 - Add company research with source links.
 
 ## 3. Application and interview support

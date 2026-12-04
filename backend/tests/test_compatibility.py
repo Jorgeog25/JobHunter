@@ -7,6 +7,7 @@ from agents.exceptions import MaxTurnsExceeded
 from fastapi.testclient import TestClient
 
 from backend.app.compatibility import agent, providers
+from backend.app.compatibility.passages import MAX_PASSAGE_LENGTH, build_passages
 from backend.app.main import app
 
 URL = "/api/analysis/compatibility"
@@ -37,6 +38,11 @@ REQUIREMENTS = [
         "job_evidence": "Degree preferred.",
         "cv_evidence": "",
     },
+]
+PROPOSALS = [
+    {key: value for key, value in row.items() if not key.endswith("_evidence")}
+    | {"job_id": f"J{index}", "cv_id": f"C{index}" if index < 3 else ""}
+    for index, row in enumerate(REQUIREMENTS, start=1)
 ]
 
 
@@ -69,12 +75,7 @@ def mock_provider(monkeypatch):
 
 
 def assessment(requirements):
-    return {
-        "requirements": requirements,
-        "strengths": ["Python service development"],
-        "recommendations": ["Verify education"],
-        "summary": "Python is supported and the stated English level is below B2.",
-    }
+    return {"requirements": requirements}
 
 
 def completion(content):
@@ -138,13 +139,13 @@ def test_sdk_structured_request_and_scores(
             assert body["max_completion_tokens"] == 3072
             assert all("name" not in message for message in body["messages"])
             assert schema["additionalProperties"] is False
-            requirement_schema = schema["$defs"]["Requirement"]
+            requirement_schema = schema["$defs"]["ProposedRequirement"]
             assert requirement_schema["additionalProperties"] is False
-            assert set(requirement_schema["required"]) == set(REQUIREMENTS[0])
+            assert set(requirement_schema["required"]) == set(PROPOSALS[0])
         if provider != "ollama":
             assert "example@example.test" not in request.content.decode()
-        duplicate = {**REQUIREMENTS[0], "requirement": "  PYTHON. ", "priority": "preferred"}
-        return completion(json.dumps(assessment([*REQUIREMENTS, duplicate])))
+        duplicate = {**PROPOSALS[0], "requirement": "  PYTHON. ", "priority": "preferred"}
+        return completion(json.dumps(assessment([*PROPOSALS, duplicate])))
 
     mock_provider(respond)
     response = post(client, consent_to_share_with=consent)
@@ -155,10 +156,14 @@ def test_sdk_structured_request_and_scores(
     assert result["provider"] == provider
     assert result["model"] == model
     assert result["execution_time_ms"] >= 0
-    assert result["requirements"] == REQUIREMENTS
+    assert result["requirements"] == [row | {"origin": "explicit"} for row in REQUIREMENTS]
+    assert result["strengths"] == ["Python"]
+    assert result["recommendations"] == [
+        "Review the confirmed gap: English B2.", "Verify the evidence for: Degree.",
+    ]
     assert result["compatibility_score"] == 61.54
     assert result["evidence_coverage_score"] == 76.92
-    assert result["unmet_required_requirements"] == [REQUIREMENTS[1]]
+    assert result["unmet_required_requirements"] == [REQUIREMENTS[1] | {"origin": "explicit"}]
 
 
 def test_hosted_disabled_by_default(client, monkeypatch):
@@ -187,14 +192,17 @@ def test_groq_rejects_non_allowlisted_model(client, monkeypatch):
 @pytest.mark.parametrize(("result", "reason"), [
     ("invalid JSON", "output_schema_invalid"),
     ("{}", "output_schema_invalid"),
-    (json.dumps(assessment([{**REQUIREMENTS[0], "cv_evidence": "Invented"}])),
+    (json.dumps(assessment([{**PROPOSALS[0], "cv_id": "Invented"}])),
      "cv_evidence_unverified"),
-    (json.dumps(assessment([{**REQUIREMENTS[0], "job_evidence": "Invented"}])),
+    (json.dumps(assessment([{**PROPOSALS[0], "job_id": "Invented"}])),
      "job_evidence_unverified"),
-    (json.dumps(assessment([{**REQUIREMENTS[0], "requirement": " "}])),
+    (json.dumps(assessment([{**PROPOSALS[0], "job_id": "J9"}])), "job_evidence_unverified"),
+    (json.dumps(assessment([{**PROPOSALS[0], "job_id": "C1"}])), "job_evidence_unverified"),
+    (json.dumps(assessment([{**PROPOSALS[0], "job_id": "J2"}])), "job_evidence_unverified"),
+    (json.dumps(assessment([{**PROPOSALS[0], "requirement": " "}])),
      "requirement_name_empty"),
-    (json.dumps({**assessment([]), "summary": " "}), "summary_empty"),
-    (json.dumps(assessment([REQUIREMENTS[0], {**REQUIREMENTS[0], "status": "unknown"}])),
+    (json.dumps({**assessment([]), "summary": "Unexpected content."}), "output_schema_invalid"),
+    (json.dumps(assessment([PROPOSALS[0], {**PROPOSALS[0], "status": "unknown"}])),
      "duplicate_conflict"),
 ])
 def test_invalid_model_output(client, mock_provider, caplog, result, reason):
@@ -206,27 +214,23 @@ def test_invalid_model_output(client, mock_provider, caplog, result, reason):
     assert "Invented" not in caplog.text
 
 
-def test_pdf_typography_and_wrapping_quotes_are_accepted(client, mock_provider):
-    row = {
-        **REQUIREMENTS[0],
-        "job_evidence": "“Python required.”",
-        "cv_evidence": "\"Built client’s Python based service.\"",
-    }
-    mock_provider(lambda request: completion(json.dumps(assessment([row]))))
+def test_passages_preserve_source_typography(client, mock_provider):
+    mock_provider(lambda request: completion(json.dumps(assessment([PROPOSALS[0]]))))
     response = post(
         client,
-        cv_text="Built client's Python\nbased service.",
+        cv_text="Built client’s Python service.",
         job_description="Python required.",
     )
     assert response.status_code == 200
     assert response.json()["compatibility_score"] == 100
+    assert response.json()["requirements"][0]["cv_evidence"] == "Built client’s Python service."
 
 
-def test_evidence_inside_another_word_is_rejected(client, mock_provider, caplog):
-    row = {**REQUIREMENTS[0], "cv_evidence": "Python"}
-    mock_provider(lambda request: completion(json.dumps(assessment([row]))))
-    assert post(client, cv_text="Worked with Pythonista.").status_code == 502
-    assert "reason=cv_evidence_unverified" in caplog.text
+def test_evidence_inside_another_word_does_not_prove_a_match(client, mock_provider):
+    mock_provider(lambda request: completion(json.dumps(assessment([PROPOSALS[0]]))))
+    response = post(client, cv_text="Worked with Pythonista.")
+    assert response.status_code == 200
+    assert response.json()["requirements"][0]["status"] == "unknown"
 
 
 @pytest.mark.parametrize("reason", ["output_missing", "turn_limit_exceeded"])
@@ -250,16 +254,16 @@ def test_no_applicable_categories(client, mock_provider):
 
 
 def test_unknown_requirements_reduce_coverage_within_a_category(client, mock_provider):
-    duplicate = {**REQUIREMENTS[0], "priority": "preferred"}
+    duplicate = {**PROPOSALS[0], "priority": "preferred"}
     unknown = {
-        **REQUIREMENTS[0],
+        **PROPOSALS[0],
         "requirement": "SQL",
         "status": "unknown",
-        "job_evidence": "SQL required.",
-        "cv_evidence": "",
+        "job_id": "J2",
+        "cv_id": "",
     }
     mock_provider(lambda request: completion(json.dumps(assessment([
-        duplicate, REQUIREMENTS[0], unknown,
+        duplicate, PROPOSALS[0], unknown,
     ]))))
     response = post(client, job_description="Python required. SQL required.")
     assert response.status_code == 200
@@ -268,6 +272,117 @@ def test_unknown_requirements_reduce_coverage_within_a_category(client, mock_pro
     assert result["evidence_coverage_score"] == 50
     assert result["requirements"][0]["priority"] == "required"
     assert result["unmet_required_requirements"] == []
+
+
+@pytest.mark.parametrize(("job_evidence", "cv_evidence", "proposed", "expected"), [
+    ("English required.", "English level B2.", "not_met", "unknown"),
+    ("Fluent English required.", "English B2.", "not_met", "unknown"),
+    ("English C1 required.", "English level B2.", "not_met", "not_met"),
+    ("English B2 required.", "English B2.", "not_met", "unknown"),
+    ("English required.", "I do not speak English.", "not_met", "not_met"),
+    ("English required.", "No English certification. English B2.", "not_met", "unknown"),
+    ("English C1 required.", "", "unknown", "unknown"),
+])
+def test_english_gap_needs_an_explicit_comparable_level_or_contradiction(
+    client, mock_provider, job_evidence, cv_evidence, proposed, expected,
+):
+    row = PROPOSALS[1] | {
+        "requirement": "English C1" if job_evidence == "English required." or "C1" in job_evidence else "English",
+        "job_id": "J1", "cv_id": "C1" if cv_evidence else "", "status": proposed,
+    }
+    mock_provider(lambda request: completion(json.dumps(assessment([row]))))
+    response = post(client, job_description=job_evidence, cv_text=cv_evidence or "Python services.")
+    assert response.status_code == 200
+    data = response.json()
+    assert data["requirements"][0]["status"] == expected
+    assert len(data["unmet_required_requirements"]) == int(expected == "not_met")
+    if expected == "unknown":
+        assert data["requirements"][0]["cv_evidence"] == ""
+    if job_evidence == "English required.":
+        assert data["requirements"][0]["requirement"] == "English"
+
+
+def test_inferred_criteria_do_not_affect_scores_or_mandatory_gaps(client, mock_provider):
+    inference = PROPOSALS[0] | {
+        "requirement": "Team management",
+        "priority": "inferred",
+        "status": "unknown",
+        "job_id": "J2",
+        "cv_id": "",
+    }
+    mock_provider(lambda request: completion(json.dumps(assessment([PROPOSALS[0], inference]))))
+    response = post(client, job_description="Python required. You will collaborate with a team.")
+    assert response.status_code == 200
+    data = response.json()
+    assert data["compatibility_score"] == data["evidence_coverage_score"] == 100
+    assert data["unmet_required_requirements"] == []
+    assert data["requirements"][1]["origin"] == "inferred"
+    assert data["requirements"][1]["priority"] is None
+    assert data["requirements"][1]["status"] == "unknown"
+
+
+@pytest.mark.parametrize(("cv_text", "cv_id", "expected"), [
+    ("Built Python services.", "C1", "unknown"),
+    ("Built Python services.", "", "unknown"),
+    ("No knowledge of CSS.", "C1", "not_met"),
+    ("HTML and CSS skills.", "C1", "unknown"),
+])
+def test_missing_html_css_is_not_a_confirmed_gap(client, mock_provider, cv_text, cv_id, expected):
+    row = PROPOSALS[0] | {"requirement": "HTML/CSS", "status": "not_met", "cv_id": cv_id}
+    mock_provider(lambda request: completion(json.dumps(assessment([row]))))
+    result = post(client, cv_text=cv_text, job_description="HTML/CSS required.")
+    assert result.status_code == 200
+    report = result.json()
+    assert report["requirements"][0]["status"] == expected
+    assert bool(report["unmet_required_requirements"]) == (expected == "not_met")
+
+
+@pytest.mark.parametrize(("cv_text", "cv_id", "expected"), [
+    ("React knowledge.", "C1", "unknown"),
+    ("Built a personal React project.", "C1", "unknown"),
+    ("Work Experience\nDeveloped React applications.", "C2", "met"),
+    ("Professional experience with React.", "C1", "met"),
+    ("Work Experience\nProjects\nBuilt a React app.", "C3", "unknown"),
+])
+def test_react_knowledge_does_not_prove_professional_experience(
+    client, mock_provider, cv_text, cv_id, expected,
+):
+    row = PROPOSALS[0] | {
+        "requirement": "Professional React experience",
+        "category": "professional_experience",
+        "cv_id": cv_id,
+    }
+    mock_provider(lambda request: completion(json.dumps(assessment([row]))))
+    response = post(client, cv_text=cv_text, job_description="Professional experience with React required.")
+    assert response.status_code == 200
+    requirement = response.json()["requirements"][0]
+    assert requirement["status"] == expected
+    assert bool(requirement["cv_evidence"]) == (expected == "met")
+
+
+@pytest.mark.parametrize(("evidence", "expected"), [
+    ("React knowledge.", "met"),
+    ("React, TypeScript, CSS", "met"),
+    ("Reviewed a job advert mentioning React.", "unknown"),
+    ("I have no experience with React.", "unknown"),
+])
+def test_technical_knowledge_requires_more_than_incidental_mention(client, mock_provider, evidence, expected):
+    row = PROPOSALS[0] | {"requirement": "React"}
+    mock_provider(lambda request: completion(json.dumps(assessment([row]))))
+    response = post(client, cv_text=evidence, job_description="Knowledge of React required.")
+    assert response.status_code == 200
+    assert response.json()["requirements"][0]["status"] == expected
+
+
+def test_passage_ids_are_stable_bounded_and_distinct_by_document():
+    text = "Repeat this. Repeat this.\n" + ("Long word " * 85)
+    cv = build_passages(text, "C")
+    job = build_passages(text, "J")
+    assert cv == build_passages(text, "C")
+    assert cv["C1"].text == cv["C2"].text == "Repeat this."
+    assert set(cv).isdisjoint(job)
+    assert list(cv) == [f"C{index}" for index in range(1, len(cv) + 1)]
+    assert all(0 < len(value.text) <= MAX_PASSAGE_LENGTH for value in cv.values())
 
 
 def test_provider_rate_limit(client, mock_provider):

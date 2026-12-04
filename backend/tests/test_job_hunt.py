@@ -72,10 +72,10 @@ def completion(*, content=None, calls=None):
     })
 
 
-def job_search_completion():
+def job_search_completion(preferences=PREFERENCES):
     return completion(calls=[{
         "id": "search-1", "type": "function",
-        "function": {"name": "search_jobs", "arguments": json.dumps({"preferences": PREFERENCES})},
+        "function": {"name": "search_jobs", "arguments": json.dumps({"preferences": preferences})},
     }])
 
 
@@ -87,10 +87,8 @@ def requirement(status="met"):
 
 
 def output():
-    return {
-        "requirements": [requirement().model_dump(mode="json")], "strengths": [],
-        "recommendations": [], "summary": "Python experience matches.",
-    }
+    row = requirement().model_dump(mode="json", exclude={"origin", "job_evidence", "cv_evidence"})
+    return {"requirements": [row | {"job_id": "J1", "cv_id": "C1"}]}
 
 
 def source_row(i, description="Python required."):
@@ -274,13 +272,10 @@ def test_jobicy_inline_html_preserves_the_evidence_sent_to_the_model(client, mon
             return job_search_completion()
         model_input = json.loads(body["messages"][-1]["content"])
         assert model_input == {
-            "cv_text": "Built TypeScript tools. Contact: [redacted email]",
-            "job_description": "Require TypeScript& tests. Python required.",
+            "cv_passages": {"C1": "Built TypeScript tools.", "C2": "Contact: [redacted email]"},
+            "job_passages": {"J1": "Require TypeScript& tests.", "J2": "Python required."},
         }
-        row = requirement().model_dump(mode="json") | {
-            "requirement": "TypeScript", "job_evidence": "TypeScript& tests.",
-            "cv_evidence": "Built TypeScript tools.",
-        }
+        row = output()["requirements"][0] | {"requirement": "TypeScript"}
         return completion(content=json.dumps(output() | {"requirements": [row]}))
 
     install_transport(monkeypatch, model, source)
@@ -289,7 +284,7 @@ def test_jobicy_inline_html_preserves_the_evidence_sent_to_the_model(client, mon
     offer, = response.json()["offers"]
     assert offer["status"] == "evaluated"
     assert offer["assessment_reason"] is None
-    assert offer["compatibility"]["requirements"][0]["job_evidence"] == "TypeScript& tests."
+    assert offer["compatibility"]["requirements"][0]["job_evidence"] == "Require TypeScript& tests."
 
 
 @pytest.mark.parametrize(("scenario", "expected"), [
@@ -315,11 +310,11 @@ def test_workflow_exposes_safe_assessment_reason_and_keeps_other_results(
             return job_search_completion()
         if "First synthetic role." not in request.content.decode():
             return completion(content=json.dumps(output()))
-        row = requirement().model_dump(mode="json")
+        row = output()["requirements"][0]
         if scenario == "job_quote":
-            row["job_evidence"] = "Unverified synthetic marker."
+            row["job_id"] = "Unverified synthetic marker."
         elif scenario == "cv_quote":
-            row["cv_evidence"] = "Unverified synthetic marker."
+            row["cv_id"] = "Unverified synthetic marker."
         elif scenario == "schema":
             row["status"] = "Unverified synthetic marker."
         rows = [row]
@@ -427,6 +422,33 @@ def test_verified_remote_eligibility_gets_priority_over_unknown(client, monkeypa
     assert data["metadata"]["model_calls"] == 2
     assert [(offer["job"]["provider_id"], offer["status"]) for offer in data["offers"]] == [
         ("2", "evaluated"), ("1", "skipped"),
+    ]
+
+
+def test_title_relevance_prioritizes_requested_role_within_eligible_jobs(client, monkeypatch):
+    def source(request):
+        if request.url.host == "api.adzuna.com":
+            return httpx.Response(200, json={"count": 0, "results": []})
+        return httpx.Response(200, json={"jobs": [
+            source_row(1, "Python required. Hardware role.") | {"jobTitle": "Hardware Engineer"},
+            source_row(2, "Python required. Flutter analyst role.") | {"jobTitle": "Flutter Analyst"},
+            source_row(3, "Python required. Requested Flutter role.") | {"jobTitle": "Senior Flutter Developer"},
+        ]})
+
+    def model(request):
+        body = json.loads(request.content)
+        if "tools" in body:
+            return job_search_completion(PREFERENCES | {"keywords": ["flutter"]})
+        assert "Requested Flutter role." in request.content.decode()
+        return completion(content=json.dumps(output()))
+
+    install_transport(monkeypatch, model, source)
+    response = post(client, query="Flutter Developer jobs in Spain", max_offers=1)
+    assert response.status_code == 200
+    data = response.json()
+    assert data["metadata"]["model_calls"] == 2
+    assert [(offer["job"]["provider_id"], offer["status"]) for offer in data["offers"]] == [
+        ("3", "evaluated"), ("1", "skipped"), ("2", "skipped"),
     ]
 
 

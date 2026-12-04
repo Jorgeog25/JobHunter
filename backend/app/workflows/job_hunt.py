@@ -10,6 +10,7 @@ from ..compatibility.schemas import CompatibilityRequest
 from ..compatibility.scoring import InvalidAssessment
 from ..jobs.agent import SearchToolNotUsed, find_jobs
 from ..jobs.config import Sources
+from ..jobs.filtering import requested_titles, title_relevance
 from ..jobs.schemas import Job
 from ..jobs.service import MAX_PROVIDER_REQUESTS, SearchService
 from .budget import ModelBudget, ModelCallBlocked, ModelRateGate
@@ -80,7 +81,7 @@ async def evaluate(
             offer.status, offer.reason = "failed", "invalid_assessment"
             offer.assessment_reason = error.reason
         else:
-            if not assessment.requirements:
+            if not any(item.origin == "explicit" for item in assessment.requirements):
                 offer.status, offer.reason = "insufficient_description", "no_assessable_requirements"
             else:
                 offer.status, offer.reason, offer.compatibility = "evaluated", None, assessment
@@ -131,9 +132,13 @@ async def run_job_hunt(
             raise JobHuntSearchError(502, "The job search could not be completed.", budget) from None
 
     offers = [new_offer(job) for job in search.jobs]
+    titles = requested_titles(request.query, search.preferences)
     candidates = sorted(
         (offer for offer in offers if offer.status == "skipped"),
-        key=lambda offer: offer.job.geographic_eligibility != "verified",
+        key=lambda offer: (
+            offer.job.geographic_eligibility != "verified",
+            *title_relevance(offer.job, titles, search.preferences),
+        ),
     )[:request.max_offers]
     stop: StopReason | None = None
     for offset in range(0, len(candidates), concurrency):

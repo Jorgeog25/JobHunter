@@ -2,9 +2,10 @@ import re
 import unicodedata
 from datetime import datetime, timedelta
 from hashlib import sha256
+from typing import get_args
 from urllib.parse import parse_qsl, urlencode, urlsplit
 
-from .schemas import Filter, Job, JobSource, ProviderReport, SearchPreferences
+from .schemas import Filter, Job, JobSource, ProviderReport, SearchPreferences, Title
 
 
 def normalized(value: str) -> str:
@@ -51,6 +52,17 @@ def add_source(job: Job, source: JobSource) -> Job:
 def title_matches(title: str, alternatives: tuple[str, ...]) -> bool:
     title = re.sub(r"[‐‑–—-]", " ", normalized(title))
     return any(re.search(rf"(?<!\w){re.escape(term)}(?!\w)", title) for term in alternatives)
+
+
+def requested_titles(query: str, preferences: SearchPreferences) -> tuple[str, ...]:
+    explicit = (title for title in get_args(Title) if title_matches(query, (title,)))
+    return tuple(dict.fromkeys((*preferences.alternative_titles, *explicit)))
+
+
+def title_relevance(job: Job, titles: tuple[str, ...], preferences: SearchPreferences) -> tuple[int, int]:
+    exact_title = int(title_matches(job.title, titles))
+    keyword_matches = sum(title_matches(job.title, (keyword,)) for keyword in preferences.keywords)
+    return -exact_title, -keyword_matches
 
 
 def filter_job(
